@@ -1,0 +1,26 @@
+name: Build iOS Dylib
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile Dylib
+        run: |
+          clang -dynamiclib \
+            -isysroot $(xcrun --sdk iphoneos --show-sdk-path) \
+            -arch arm64 -arch arm64e \
+            -miphoneos-version-min=14.0 \
+            integrity_bypass.c -o integrity_bypass.dylib \
+            -framework Foundation -framework Security
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: integrity_bypass_dylib
+          path: integrity_bypass.dylib

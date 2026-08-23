@@ -1,72 +1,50 @@
-//
-//  integriy_bypass.m
-//  integriy_bypass
-//
-//  Created by Alban Diquet on 1/5/14.
-//  Copyright (c) 2014 Nabla-C0d3. All rights reserved.
-//
-
-
-
-#include <substrate.h>
-#include <sys/sysctl.h>
-
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <dlfcn.h>
+#include <sys/sysctl.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach-o/nlist.h>
 
+// Fishhook implementation
+struct rebinding {
+    const char *name;
+    void *replacement;
+    void **replaced;
+};
 
+static int (*orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t);
+static int (*orig_SecCodeCopySelf)(int flags, void **code);
+static int (*orig_SecCodeCheckValidity)(void *code, int flags, void *requirement);
 
-// Don't forget to disable ASLR and update the function addresses for your binary
-#define INTEGRITY_CHECKING_FUNC 0x42ea10
-
-
-
-// Hook dladdr()
-int (* original_dladdr)(void *addr, Dl_info *info);
-
-// This path always passes the check
-static char * validLibPath = "/System/Library/Frameworks/UIKit.framework/UIKit";
-
-// The App uses dladdr() to check the location of the lib for various functions/symbols
-static int replaced_dladdr(void *addr, Dl_info *info) {
-
-    char * newPath = malloc(strlen(validLibPath) + 1); // memory leak
-    strcpy(newPath,validLibPath);
-
-
-    int result = original_dladdr(addr, info);
-
-    if ((result != 0) && (info != NULL) && (info->dli_fname != NULL)) {
-        NSLog(@"======= fname = %s    sname = %s", info->dli_fname, info->dli_sname);
-
-        // Replace the name with something that always passes the check
-        Dl_info * dlInfo = info;
-        dlInfo->dli_fname = newPath;
+int my_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
+    if (namelen == 4 && name[0] == CTL_KERN && name[1] == KERN_PROC && name[2] == KERN_PROC_PID) {
+        int ret = orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen);
+        if (oldp && oldlenp && *oldlenp >= sizeof(struct kinfo_proc)) {
+            struct kinfo_proc *info = (struct kinfo_proc *)oldp;
+            info->kp_proc.p_flag &= ~P_TRACED; // Clear P_TRACED flag
+        }
+        return ret;
     }
-    return result;
+    return orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen);
 }
 
-
-// This function crashes the app instantly when I hook dladdr()
-static int (* original_RE_check_func_pointers)(void *arg1);
-
-static int (*RE_check_func_pointers)(void *arg1) = (int(*)(void*)) INTEGRITY_CHECKING_FUNC;
-static int cancel_function(void *arg1) {
-    // I don't understand how this function checks the integrity of arg1
-    // which is a function pointer to things like memset, dladdr, etc.
-    // So to bypass it I just turn every call into a call with memset
-    // as the argument which is a function that I'm not going to mess with
-    return original_RE_check_func_pointers(memset);
+int my_SecCodeCopySelf(int flags, void **code) {
+    if (code) *code = (void *)0x1;
+    return 0; // errSecSuccess
 }
 
+int my_SecCodeCheckValidity(void *code, int flags, void *requirement) {
+    return 0; // errSecSuccess
+}
 
-
-// The constructor: gets executed when the library is loaded
 __attribute__((constructor))
-static void initialize() {
-
-    NSLog(@"=================INTEGRITY BYPASS LOADED=================");
-
-    // Hook the functions
-    MSHookFunction(dladdr, replaced_dladdr, (void **) &original_dladdr);
-    MSHookFunction(RE_check_func_pointers, cancel_function, (void **)&original_RE_check_func_pointers);
+static void init(void) {
+    void *handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY);
+    if (handle) {
+        orig_SecCodeCopySelf = dlsym(handle, "SecCodeCopySelf");
+        orig_SecCodeCheckValidity = dlsym(handle, "SecCodeCheckValidity");
+    }
+    orig_sysctl = dlsym(RTLD_DEFAULT, "sysctl");
 }
